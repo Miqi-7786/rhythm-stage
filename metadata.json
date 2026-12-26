@@ -1,0 +1,6 @@
+{
+  "name": "Hearts2Hearts: ICONIC HEART",
+  "description": "Game rhythm web bertema Hearts2Hearts dengan lagu ICONIC HEART, 3 tingkat kesulitan, efek neon hologram biru-putih, dan galeri foto member.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
