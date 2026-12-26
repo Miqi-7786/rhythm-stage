@@ -56,9 +56,9 @@ export class RhythmAudioEngine {
       this.greetingGain = this.ctx.createGain();
       this.sfxGain = this.ctx.createGain();
       this.sfxCompressor = this.ctx.createDynamicsCompressor();
-      this.sfxCompressor.threshold.value = -8;
+      this.sfxCompressor.threshold.value = -6;
       this.sfxCompressor.knee.value = 12;
-      this.sfxCompressor.ratio.value = 4;
+      this.sfxCompressor.ratio.value = 3.2;
       this.sfxCompressor.attack.value = 0.002;
       this.sfxCompressor.release.value = 0.06;
 
@@ -70,8 +70,8 @@ export class RhythmAudioEngine {
       this.musicGain.gain.value = this.musicVol;
       this.previewGain.gain.value = 0;
       this.greetingGain.gain.value = Math.min(1, this.musicVol * 1.05);
-      // Balanced base SFX gain so normal taps sit softly and FLICK notes pop loudly!
-      this.sfxGain.gain.value = this.sfxVol * 1.15;
+      // Boosted base SFX gain so all hi-hats cut clearly over the mix and FLICK notes pop loudly
+      this.sfxGain.gain.value = this.sfxVol * 1.45;
 
       this.musicGain.connect(this.analyser);
       this.previewGain.connect(this.analyser);
@@ -217,8 +217,8 @@ export class RhythmAudioEngine {
   public setSfxVolume(v: number): void {
     this.sfxVol = Math.max(0, Math.min(1, v));
     if (this.sfxGain && this.ctx) {
-      // Base SFX gain; flick notes amplify sharply on top through the compressor limiter
-      this.sfxGain.gain.setTargetAtTime(this.sfxVol * 1.15, this.ctx.currentTime, 0.02);
+      // Boosted base SFX gain; flick notes still punch distinctly louder through the limiter
+      this.sfxGain.gain.setTargetAtTime(this.sfxVol * 1.45, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -512,18 +512,18 @@ export class RhythmAudioEngine {
       src.playbackRate.value = baseRate + laneDetune;
 
       const gain = ctx.createGain();
-      // Loud boosted hi-hat punch strictly on FLICK notes; soft subtle tick on regular taps
+      // Raised hi-hat levels across every note, with FLICK notes kept extra loud & punchy
       const vol = isFlick
         ? judgment === 'PERFECT'
-          ? 2.15
+          ? 2.75
           : judgment === 'GREAT'
-            ? 1.85
-            : 1.5
+            ? 2.35
+            : 1.95
         : judgment === 'PERFECT'
-          ? 0.42
+          ? 0.72
           : judgment === 'GREAT'
-            ? 0.34
-            : 0.25;
+            ? 0.58
+            : 0.44;
       gain.gain.setValueAtTime(vol, now);
       src.connect(gain);
       gain.connect(this.sfxGain);
@@ -542,7 +542,7 @@ export class RhythmAudioEngine {
     osc.frequency.setValueAtTime(isFlick ? 1760 : judgment === 'PERFECT' ? 1400 : 1080, now);
     osc.frequency.exponentialRampToValueAtTime(isFlick ? 620 : 480, now + (isFlick ? 0.06 : 0.045));
     env.gain.setValueAtTime(0.001, now);
-    env.gain.linearRampToValueAtTime(isFlick ? 0.48 : 0.14, now + 0.003);
+    env.gain.linearRampToValueAtTime(isFlick ? 0.62 : 0.26, now + 0.003);
     env.gain.exponentialRampToValueAtTime(0.001, now + (isFlick ? 0.07 : 0.05));
     osc.connect(env);
     env.connect(this.sfxGain);

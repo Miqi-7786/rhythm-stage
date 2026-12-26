@@ -30,6 +30,7 @@ interface RhythmCanvasProps {
   runId: number;
   settings: UserSettings;
   stageMotionRef: React.RefObject<HTMLDivElement | null>;
+  flushStatsRef?: React.MutableRefObject<(() => GameStats) | null>;
   onStatsUpdate: (stats: GameStats) => void;
   onSectionChange: (sectionId: string, sectionMode: 'group' | 'cards', cardStep: number) => void;
   onRequestPause: () => void;
@@ -39,6 +40,9 @@ interface ActiveNote extends Note {
   state: 'pending' | 'holding' | 'hit' | 'missed';
   holdTickAtMs: number;
   holdLostAtMs: number | null;
+  weight: number;
+  holdCreditGiven: number;
+  headJudged: boolean;
 }
 
 interface Particle {
@@ -84,17 +88,22 @@ interface Layout3D {
   bottomHalfW: number;
 }
 
-const JUDGMENT_POINTS: Record<JudgmentType, number> = {
-  PERFECT: 300,
-  GREAT: 200,
-  GOOD: 100,
-  MISS: 0,
-};
+const SCORE_ACC_POOL = 900_000;
+const SCORE_COMBO_POOL = 100_000;
+const SCORE_MAX = 1_000_000;
+
+function getNoteScoreWeight(n: Note): number {
+  if (n.flick) return 1.2;
+  if (n.durationMs > 0) {
+    return n.bendPoints && n.bendPoints.length > 0 ? 1.35 : 1.15;
+  }
+  return 1.0;
+}
 
 const JUDGMENT_ACC_WEIGHT: Record<JudgmentType, number> = {
   PERFECT: 1.0,
-  GREAT: 0.72,
-  GOOD: 0.4,
+  GREAT: 0.8,
+  GOOD: 0.5,
   MISS: 0,
 };
 
@@ -256,6 +265,7 @@ export function RhythmCanvas({
   runId,
   settings,
   stageMotionRef,
+  flushStatsRef,
   onStatsUpdate,
   onSectionChange,
   onRequestPause,
@@ -298,6 +308,10 @@ export function RhythmCanvas({
     life: 100,
     judgedCount: 0,
     accSum: 0,
+    totalNoteWeight: 1,
+    accScoreSum: 0,
+    comboScoreSum: 0,
+    comboRampTarget: 25,
     lastJudgment: null as JudgmentType | null,
     lastJudgmentAt: -9999,
     lastDeltaMs: 0,
@@ -317,12 +331,24 @@ export function RhythmCanvas({
   // Clean reset when runId or notes change
   useEffect(() => {
     const s = stateRef.current;
-    s.activeNotes = notes.map((n) => ({
-      ...n,
-      state: 'pending',
-      holdTickAtMs: n.timeMs + 90,
-      holdLostAtMs: null,
-    }));
+    let totalWeight = 0;
+    s.activeNotes = notes.map((n) => {
+      const weight = getNoteScoreWeight(n);
+      totalWeight += weight;
+      return {
+        ...n,
+        state: 'pending',
+        holdTickAtMs: n.timeMs + 90,
+        holdLostAtMs: null,
+        weight,
+        holdCreditGiven: 0,
+        headJudged: false,
+      };
+    });
+    s.totalNoteWeight = Math.max(1, totalWeight);
+    s.accScoreSum = 0;
+    s.comboScoreSum = 0;
+    s.comboRampTarget = Math.max(15, Math.min(40, Math.round(notes.length * 0.12)));
     s.firstLiveIdx = 0;
     s.prevFever = false;
     s.lanePressed = [false, false, false, false];
@@ -505,11 +531,39 @@ export function RhythmCanvas({
       return { deckGrad, feverGrad, laneBeamGrads, judgmentGrads };
     };
 
-    const registerJudgment = (judgment: JudgmentType, deltaMs: number, lane: number, isFlick = false) => {
+    const recomputeScore = () => {
       const s = stateRef.current;
-      const fever = s.combo >= 30;
-      const mult = Math.min(4, 1 + Math.floor(s.combo / 15));
+      const accScore = (s.accScoreSum / s.totalNoteWeight) * SCORE_ACC_POOL;
+      const comboScore = (s.comboScoreSum / s.totalNoteWeight) * SCORE_COMBO_POOL;
+      s.score = Math.min(SCORE_MAX, Math.round(accScore + comboScore));
+    };
 
+    const awardHoldFraction = (n: ActiveNote, targetFrac: number) => {
+      const s = stateRef.current;
+      const holdBudget = n.weight * 0.3;
+      const nextCredit = Math.min(holdBudget, holdBudget * Math.max(0, Math.min(1, targetFrac)));
+      const delta = nextCredit - n.holdCreditGiven;
+      if (delta <= 0) return;
+      n.holdCreditGiven = nextCredit;
+      s.accScoreSum += delta;
+      // Steady combo contribution during held ribbons
+      const comboRatio = Math.min(1, 0.4 + (s.combo / s.comboRampTarget) * 0.6);
+      s.comboScoreSum += delta * comboRatio;
+      recomputeScore();
+    };
+
+    const registerJudgment = (
+      judgment: JudgmentType,
+      deltaMs: number,
+      lane: number,
+      note: ActiveNote
+    ) => {
+      const s = stateRef.current;
+      const isFlick = !!note.flick;
+      const isHold = note.durationMs > 0;
+      const headBudget = isHold ? note.weight * 0.7 : note.weight;
+
+      note.headJudged = true;
       s.judgedCount += 1;
       s.accSum += JUDGMENT_ACC_WEIGHT[judgment];
       s.lastJudgment = judgment;
@@ -519,7 +573,7 @@ export function RhythmCanvas({
       if (judgment === 'MISS') {
         s.miss += 1;
         s.combo = 0;
-        s.life = Math.max(8, s.life - 6);
+        s.life = Math.max(8, s.life - 5.5);
         if (!settingsRef.current.reducedEffects) {
           s.shakePower = Math.max(s.shakePower, 4);
         }
@@ -536,8 +590,14 @@ export function RhythmCanvas({
         }
         s.combo += 1;
         if (s.combo > s.maxCombo) s.maxCombo = s.combo;
-        const flickBonus = isFlick ? 60 : 0;
-        s.score += Math.round((JUDGMENT_POINTS[judgment] + flickBonus) * mult * (fever ? 1.25 : 1));
+
+        const jWeight = JUDGMENT_ACC_WEIGHT[judgment];
+        s.accScoreSum += headBudget * jWeight;
+        // Forgiving, balanced combo contribution: rewards long streaks without crushing a 90%+ run after 1 miss
+        const comboRatio = Math.min(1, 0.4 + (s.combo / s.comboRampTarget) * 0.6);
+        s.comboScoreSum += headBudget * comboRatio * (judgment === 'GOOD' ? 0.75 : 1);
+        recomputeScore();
+
         s.comboPop = isFlick ? 1.25 : 1;
         if (!settingsRef.current.reducedEffects && (judgment === 'PERFECT' || isFlick)) {
           s.shakePower = Math.max(s.shakePower, isFlick ? 2.8 : 1.5);
@@ -552,34 +612,19 @@ export function RhythmCanvas({
           settingsRef.current.reducedEffects,
           isFlick
         );
-        // Trigger loud punchy hi-hat ONLY for FLICK notes; soft crisp tick for normal taps!
+        // Trigger loud punchy hi-hat on FLICK notes; boosted crisp hi-hat on normal taps
         audioEngine.playHitSound(judgment, lane, isFlick);
       }
     };
 
-    const emitHud = (songTimeMs: number, force = false) => {
-      const now = performance.now();
+    const buildStatsSnapshot = (songTimeMs: number): GameStats => {
       const s = stateRef.current;
-      const feverNow = s.combo >= 30;
-      const feverFlipped = feverNow !== s.prevFever;
-      if (!force && !feverFlipped && now - s.lastHudEmit < 120) return;
-      s.lastHudEmit = now;
-      s.prevFever = feverNow;
-
       const curSong = songRef.current;
       const accuracy = s.judgedCount > 0 ? (s.accSum / s.judgedCount) * 100 : 100;
       const section = getSectionAtTime(curSong, songTimeMs);
-      const cardStep = Math.floor(Math.max(0, songTimeMs) / 6400) % 4;
-      const sectionKey = `${section.id}:${cardStep}`;
-      if (sectionKey !== s.lastSectionKey) {
-        s.lastSectionKey = sectionKey;
-        onSectionRef.current(section.id, section.mode, cardStep);
-      }
-
       const lyric = getLyricAtTime(curSong, songTimeMs);
       const dur = audioEngine.getDurationMs() || curSong.durationMs;
-
-      onStatsRef.current({
+      return {
         score: s.score,
         combo: s.combo,
         maxCombo: s.maxCombo,
@@ -596,7 +641,36 @@ export function RhythmCanvas({
         progress: Math.max(0, Math.min(1, songTimeMs / dur)),
         sectionLabel: section.label,
         currentLyric: lyric?.text ?? null,
-      });
+      };
+    };
+
+    if (flushStatsRef) {
+      flushStatsRef.current = () => {
+        const snapshot = buildStatsSnapshot(audioEngine.getCurrentTimeMs());
+        onStatsRef.current(snapshot);
+        return snapshot;
+      };
+    }
+
+    const emitHud = (songTimeMs: number, force = false) => {
+      const now = performance.now();
+      const s = stateRef.current;
+      const feverNow = s.combo >= 30;
+      const feverFlipped = feverNow !== s.prevFever;
+      if (!force && !feverFlipped && now - s.lastHudEmit < 120) return;
+      s.lastHudEmit = now;
+      s.prevFever = feverNow;
+
+      const curSong = songRef.current;
+      const section = getSectionAtTime(curSong, songTimeMs);
+      const cardStep = Math.floor(Math.max(0, songTimeMs) / 6400) % 4;
+      const sectionKey = `${section.id}:${cardStep}`;
+      if (sectionKey !== s.lastSectionKey) {
+        s.lastSectionKey = sectionKey;
+        onSectionRef.current(section.id, section.mode, cardStep);
+      }
+
+      onStatsRef.current(buildStatsSnapshot(songTimeMs));
     };
 
     const syncLanePressed = () => {
@@ -632,7 +706,7 @@ export function RhythmCanvas({
         candidate.state = judgment === 'MISS' ? 'missed' : 'hit';
       }
 
-      registerJudgment(judgment, Math.round(delta), lane, !!candidate.flick);
+      registerJudgment(judgment, Math.round(delta), lane, candidate);
       // Force immediate HUD update only on MISS; otherwise let the 120ms throttle handle it smoothly
       emitHud(audioEngine.getCurrentTimeMs(), judgment === 'MISS');
     };
@@ -693,7 +767,7 @@ export function RhythmCanvas({
             const endMs = n.timeMs + n.durationMs;
             if (nowMs >= endMs - 165) {
               n.state = 'hit';
-              s.score += 140;
+              awardHoldFraction(n, 1);
               const endLane = getHoldEndLane(n);
               const q = laneQuadAtDepth(cachedLayout, endLane, 1);
               spawnBurst((q.x0 + q.x1) / 2, cachedLayout.hitY, endLane, 'PERFECT', settingsRef.current.reducedEffects);
@@ -707,11 +781,14 @@ export function RhythmCanvas({
           const endMs = n.timeMs + n.durationMs;
           if (nowMs >= endMs - 140) {
             n.state = 'hit';
-            s.score += 120;
+            awardHoldFraction(n, 1);
             const q = laneQuadAtDepth(cachedLayout, lane, 1);
             spawnBurst((q.x0 + q.x1) / 2, cachedLayout.hitY, lane, 'GREAT', settingsRef.current.reducedEffects);
           } else {
             n.state = 'missed';
+            s.combo = 0;
+            s.life = Math.max(8, s.life - 4);
+            emitHud(audioEngine.getCurrentTimeMs(), true);
           }
           break;
         }
@@ -932,7 +1009,7 @@ export function RhythmCanvas({
           if (n.state === 'pending') {
             if (chartTimeMs - n.timeMs > win.miss) {
               n.state = 'missed';
-              registerJudgment('MISS', 0, n.lane);
+              registerJudgment('MISS', 0, n.lane, n);
             } else if (n.timeMs - chartTimeMs > approachMs * 1.4) {
               break;
             }
@@ -950,6 +1027,8 @@ export function RhythmCanvas({
               const graceMs = isCurved ? 220 : 120;
               if (chartTimeMs - n.holdLostAtMs > graceMs) {
                 n.state = 'missed';
+                s.combo = 0;
+                s.life = Math.max(8, s.life - 4);
                 continue;
               }
             }
@@ -962,7 +1041,8 @@ export function RhythmCanvas({
 
             if (chartTimeMs >= n.holdTickAtMs) {
               n.holdTickAtMs += 105;
-              s.score += isCurved ? 45 : 35;
+              const holdFrac = Math.min(0.95, (chartTimeMs - n.timeMs) / Math.max(1, n.durationMs));
+              awardHoldFraction(n, holdFrac);
               if (!reduced && s.particles.length < MAX_PARTICLES) {
                 const q = laneQuadAtDepth(layout, curFloatLane, 1);
                 s.particles.push({
@@ -980,7 +1060,7 @@ export function RhythmCanvas({
             }
             if (chartTimeMs >= endMs) {
               n.state = 'hit';
-              s.score += isCurved ? 150 : 110;
+              awardHoldFraction(n, 1);
               const endLane = getHoldEndLane(n);
               const q = laneQuadAtDepth(layout, endLane, 1);
               spawnBurst((q.x0 + q.x1) / 2, layout.hitY, endLane, 'GREAT', reduced);

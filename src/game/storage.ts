@@ -2,7 +2,16 @@ import type { Difficulty, DifficultyRecord, RankGrade, UserSettings } from './ty
 
 const SETTINGS_KEY = 'h2h_iconic_heart_settings_v1';
 const LEGACY_RECORDS_KEY = 'h2h_iconic_heart_records_v1';
-const RECORDS_KEY = 'h2h_playlist_records_v2';
+const RECORDS_KEY = 'h2h_playlist_records_v3';
+
+export const SCORE_MAX = 1_000_000;
+
+export const RANK_SCORE_NODES: { label: Exclude<RankGrade, 'C'>; threshold: number }[] = [
+  { label: 'B', threshold: 63 },
+  { label: 'A', threshold: 75 },
+  { label: 'S', threshold: 86 },
+  { label: 'S+', threshold: 95 },
+];
 
 export const DEFAULT_SETTINGS: UserSettings = {
   noteSpeed: 2.8,
@@ -125,6 +134,7 @@ export function saveRecordIfBest(
 export function clearRecords(): void {
   try {
     localStorage.removeItem(RECORDS_KEY);
+    localStorage.removeItem('h2h_playlist_records_v2');
     localStorage.removeItem(LEGACY_RECORDS_KEY);
   } catch {
     // Ignore

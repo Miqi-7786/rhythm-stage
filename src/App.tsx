@@ -55,6 +55,7 @@ export default function App() {
 
   // Shared GPU DOM ref driven directly by the RAF loop (zero React re-renders per frame!)
   const stageMotionRef = useRef<HTMLDivElement | null>(null);
+  const flushStatsRef = useRef<(() => GameStats) | null>(null);
 
   const [mode, setMode] = useState<GameMode>('TITLE_MENU');
   const [menuPage, setMenuPage] = useState<MenuPage>('LOBBY');
@@ -249,7 +250,7 @@ export default function App() {
   }, []);
 
   const finishSong = useCallback((song: SongTrack, diff: Difficulty) => {
-    const s = statsRef.current;
+    const s = flushStatsRef.current ? flushStatsRef.current() : statsRef.current;
     const rank = computeRank(s.accuracy, s.miss);
     const fullCombo = s.miss === 0 && s.totalNotes > 0;
     const { records: nextRecords, isNewBest } = saveRecordIfBest(song.id, diff, {
@@ -394,6 +395,7 @@ export default function App() {
         runId={runId}
         settings={settings}
         stageMotionRef={stageMotionRef}
+        flushStatsRef={flushStatsRef}
         onStatsUpdate={handleStatsUpdate}
         onSectionChange={handleSectionChange}
         onRequestPause={handlePause}

@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { Home, Pause, Play, RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { DIFFICULTY_META } from '../game/chartGenerator';
+import { computeRank, RANK_SCORE_NODES, SCORE_MAX } from '../game/storage';
 import type { Difficulty, GameStats, RankGrade, SongTrack } from '../game/types';
 
 interface ActiveHudProps {
@@ -10,28 +11,11 @@ interface ActiveHudProps {
   onPause: () => void;
 }
 
-const RANK_NODES: { label: string; threshold: number }[] = [
-  { label: 'B', threshold: 20 },
-  { label: 'A', threshold: 40 },
-  { label: 'S', threshold: 62 },
-  { label: 'S+', threshold: 84 },
-];
-
 export const ActiveHud = memo(function ActiveHud({ song, difficulty, stats, onPause }: ActiveHudProps) {
-  const rankLetter: RankGrade =
-    stats.accuracy >= 96.5 && stats.miss === 0
-      ? 'S+'
-      : stats.accuracy >= 92
-        ? 'S'
-        : stats.accuracy >= 83
-          ? 'A'
-          : stats.accuracy >= 70
-            ? 'B'
-            : 'C';
+  const rankLetter: RankGrade = computeRank(stats.accuracy, stats.miss);
 
-  // Visual score progress gauge mimicking Rhythm Hive's top-left rank meter
-  const maxExpectedScore = Math.max(10000, stats.totalNotes * 680);
-  const scorePct = Math.min(100, (stats.score / maxExpectedScore) * 100);
+  // Normalized 0–100% progress directly out of SCORE_MAX (1,000,000) for all 17 songs & 3 levels
+  const scorePct = Math.min(100, (stats.score / SCORE_MAX) * 100);
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-col">
@@ -53,20 +37,21 @@ export const ActiveHud = memo(function ActiveHud({ song, difficulty, stats, onPa
           </div>
 
           <div className="flex flex-col gap-1">
-            {/* Milestone dots + progress bar */}
-            <div className="relative flex w-40 sm:w-52 items-center justify-between">
+            {/* Milestone dots positioned at exact score thresholds (B=630k, A=750k, S=860k, S+=950k) */}
+            <div className="relative h-4 w-44 sm:w-56">
               <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-sky-100/15 overflow-hidden">
                 <div
                   className="h-full w-full origin-left rounded-full bg-gradient-to-r from-sky-400 via-cyan-200 to-indigo-300 will-change-transform transition-transform duration-150 ease-out"
                   style={{ transform: `scaleX(${(scorePct / 100).toFixed(4)})` }}
                 />
               </div>
-              {RANK_NODES.map((node) => {
+              {RANK_SCORE_NODES.map((node) => {
                 const reached = scorePct >= node.threshold;
                 return (
                   <span
                     key={node.label}
-                    className={`relative z-10 flex h-4 w-4 items-center justify-center rounded-full border text-[8px] font-bold transition-colors ${
+                    style={{ left: `${node.threshold}%` }}
+                    className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 flex h-4 w-4 items-center justify-center rounded-full border text-[7px] font-bold transition-colors ${
                       reached
                         ? 'border-white bg-sky-300 text-[#061024]'
                         : 'border-sky-200/30 bg-[#071630] text-sky-200/60'
